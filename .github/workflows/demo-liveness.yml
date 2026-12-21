@@ -124,3 +124,17 @@ jobs:
 
           verdict fail "after $max_attempts attempt(s), last condition: $why. No edge answer, so this is the demo process itself."
           exit 1
+
+      - name: Warm the database
+        # /livez deliberately never touches the database, so it cannot stop the free Aiven
+        # Postgres from idling out; Aiven powers a free service off after inactivity, and a
+        # powered-off database is what crash-looped the API on 21 Dec. /health runs a single
+        # SELECT 1 (cached 30s): no table scan, no writes, and its cost does not grow with
+        # data. This step never fails the job, so a database blip cannot turn the liveness
+        # verdict red.
+        continue-on-error: true
+        shell: bash
+        run: |
+          curl --silent --show-error --connect-timeout 10 --max-time 45 \
+            --output /dev/null --write-out 'database warm-up: HTTP %{http_code}\n' \
+            https://trymneme-api.onrender.com/health || true
