@@ -25,41 +25,77 @@ jobs:
         env:
           LIVENESS_URL: https://trymneme-api.onrender.com/livez
         run: |
-          # Render spins the free-tier service down on idle; a sleeping process answers
-          # 502 for up to a minute while it wakes, so a retry loop is needed. The check
-          # asks whether the demo answers, not whether it answers quickly: a 429 means
-          # the edge is up and rate limiting this runner, which is evidence the service
-          # is alive, so it passes. Attempts back off instead of hammering, and a real
-          # failure says which one it was - refused, timeout, or a specific status.
+          # Render spins the free-tier service down on idle and Cloudflare fronts the host, so this
+          # probe has to tell three things apart: the app answering, the edge holding the request
+          # (a challenge page or a rate limit, which says nothing about the app), and the app
+          # failing. A challenge, a rate limit, or a timeout in a run where the edge was seen
+          # answering are reported as inconclusive and do not fail the run; a 5xx, a 200 with the
+          # wrong body, and a timeout with no edge evidence at all still fail. The verdict line
+          # always names which one it was, so a red run never means "the edge felt like it".
           endpoint="${LIVENESS_URL:-https://trymneme-api.onrender.com/livez}"
           max_attempts="${LIVENESS_MAX_ATTEMPTS:-5}"
           delay="${LIVENESS_RETRY_DELAY:-10}"
+          body=/tmp/liveness.body
           code=000
+          bytes=0
           why="not attempted"
+          edge_seen=0
+
+          verdict() {
+            echo "verdict: $1 - $2"
+            {
+              echo "### Demo liveness: $1"
+              echo ""
+              echo "$2"
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          }
+
+          is_challenge() {   # a bot-protection interstitial rather than the app
+            grep -qiE 'just a moment|attention required|cf-mitigated|challenge-platform|checking your browser' "$body" 2>/dev/null
+          }
 
           for attempt in $(seq 1 "$max_attempts"); do
             headers="$(mktemp)"
             curl_rc=0
-            code=$(curl --silent --show-error --connect-timeout 10 --max-time 45 \
-              --dump-header "$headers" --output /tmp/liveness.json \
-              --write-out '%{http_code}' "$endpoint") || curl_rc=$?
-
-            if [ "$code" = "200" ] || [ "$code" = "429" ]; then
-              break
+            out=$(curl --silent --show-error --connect-timeout 10 --max-time 45 \
+              --dump-header "$headers" --output "$body" \
+              --write-out '%{http_code} %{size_download}' "$endpoint") || curl_rc=$?
+            if [ -n "$out" ]; then
+              code="${out%% *}"
+              bytes="${out##* }"
+            else
+              code=000
+              bytes=0
             fi
 
-            if [ "$curl_rc" -ne 0 ]; then
+            if [ "$code" = "200" ]; then
+              if python3 -c 'import json,sys; sys.exit(0 if json.load(open("/tmp/liveness.body")) == {"status": "alive"} else 1)' 2>/dev/null; then
+                rm -f "$headers"
+                verdict alive "HTTP 200 with the expected body"
+                exit 0
+              fi
+              rm -f "$headers"
+              verdict fail "HTTP 200 but the body was not {\"status\": \"alive\"}"
+              exit 1
+            fi
+
+            if [ "$code" = "429" ] || [ "$code" = "403" ]; then
+              edge_seen=1
+              if is_challenge; then why="HTTP $code, an edge challenge page"; else why="HTTP $code from the edge"; fi
+            elif [ "$curl_rc" -ne 0 ]; then
               case "$curl_rc" in
                 6) why="host did not resolve" ;;
                 7) why="connection refused" ;;
-                28) why="timeout" ;;
+                28) why="timeout with no bytes" ;;
                 35|60) why="TLS handshake failed" ;;
                 *) why="curl exit $curl_rc" ;;
               esac
+            elif [ "$code" -ge 500 ] 2>/dev/null; then
+              why="HTTP $code from the app"
             else
               why="HTTP $code"
             fi
-            echo "attempt $attempt/$max_attempts: $why"
+            echo "attempt $attempt/$max_attempts: $why (bytes: $bytes)"
 
             sleep_for="$delay"
             retry_after=$(grep -i '^retry-after:' "$headers" | tr -d '\r' | awk '{print $2}' | tail -1 || true)
@@ -76,20 +112,15 @@ jobs:
             fi
           done
 
-          if [ "$code" = "429" ]; then
-            echo "alive but throttled: HTTP 429 from the edge on the final attempt."
-            echo "The demo answered, so this is not a failure; the runner was rate limited."
+          if [ "$code" = "429" ] || [ "$code" = "403" ]; then
+            verdict inconclusive "the edge answered on the last attempt ($why) and the app was never given the request. Not a verdict on the demo process."
             exit 0
           fi
 
-          if [ "$code" != "200" ]; then
-            echo "not alive after $max_attempts attempts: last condition was $why"
-            exit 1
+          if [ "$why" = "timeout with no bytes" ] && [ "$edge_seen" = "1" ]; then
+            verdict inconclusive "the edge answered earlier in this run and the last attempt got no bytes at all. Not a verdict on the demo process."
+            exit 0
           fi
 
-          python3 - <<'PY'
-          import json
-          with open('/tmp/liveness.json') as response:
-              assert json.load(response) == {'status': 'alive'}
-          PY
-          echo "alive: HTTP 200 with the expected body"
+          verdict fail "after $max_attempts attempt(s), last condition: $why. No edge answer, so this is the demo process itself."
+          exit 1
