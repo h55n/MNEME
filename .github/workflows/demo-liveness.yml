@@ -4,7 +4,9 @@ name: Demo process liveness
 # This endpoint does not query Aiven. Never replace it with /health.
 on:
   schedule:
-    - cron: '7,17,27,37,47,57 * * * *'
+    # Hourly: cheap, and a wide margin under Aiven's free-plan idle power-off. GitHub can delay
+  # scheduled runs under load, so a per-10-minute schedule was never a tight guarantee anyway.
+  - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -158,3 +160,4 @@ jobs:
           done
           echo "database warm-up: never got through the edge; the database was NOT touched"
           summary "### Database warm-up: FAILED - never got through the edge. The database was NOT touched and may idle out."
+
