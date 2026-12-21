@@ -130,11 +130,31 @@ jobs:
         # Postgres from idling out; Aiven powers a free service off after inactivity, and a
         # powered-off database is what crash-looped the API on 21 Dec. /health runs a single
         # SELECT 1 (cached 30s): no table scan, no writes, and its cost does not grow with
-        # data. This step never fails the job, so a database blip cannot turn the liveness
-        # verdict red.
+        # data. Render's edge rate-limits bursts and the probe above can spend five requests,
+        # so settle first and treat 429/403/timeouts as retryable instead of a verdict. This
+        # step never fails the job, so it states the outcome in the run summary: a green job
+        # must not hide an un-warmed database.
         continue-on-error: true
         shell: bash
         run: |
-          curl --silent --show-error --connect-timeout 10 --max-time 45 \
-            --output /dev/null --write-out 'database warm-up: HTTP %{http_code}\n' \
-            https://trymneme-api.onrender.com/health || true
+          summary() { echo "$1" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
+          sleep 30
+          for attempt in 1 2 3 4; do
+            code=$(curl --silent --show-error --connect-timeout 10 --max-time 45 \
+              --output /dev/null --write-out '%{http_code}' \
+              https://trymneme-api.onrender.com/health || echo 000)
+            echo "database warm-up attempt $attempt/4: HTTP $code"
+            case "$code" in
+              200)
+                echo "database warm-up: reached the API and the database"
+                summary "### Database warm-up: reached the API and the database (HTTP 200)"
+                exit 0 ;;
+              429|403|000|5??) sleep 45 ;;
+              *)
+                echo "database warm-up: stopping on HTTP $code"
+                summary "### Database warm-up: stopped on HTTP $code (not a rate limit)"
+                exit 0 ;;
+            esac
+          done
+          echo "database warm-up: never got through the edge; the database was NOT touched"
+          summary "### Database warm-up: FAILED - never got through the edge. The database was NOT touched and may idle out."
