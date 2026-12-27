@@ -18,7 +18,7 @@
     "force-graph": "^1.51.4",
     "framer-motion": "^12.42.2",
     "lucide-react": "^0.411.0",
-    "next": "15.5.27",
+    "next": "^15.5.28",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "react-force-graph-2d": "^1.29.1",
@@ -26,7 +26,7 @@
     "recharts": "^2.12.7",
     "sonner": "^1.5.0",
     "tailwind-merge": "^2.4.0",
-    "zod": "^3.23.8",
+    "zod": "^4.6.7",
     "zustand": "^4.5.4"
   },
   "devDependencies": {
