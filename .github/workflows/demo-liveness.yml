@@ -6,7 +6,10 @@ on:
   schedule:
     # Hourly: cheap, and a wide margin under Aiven's free-plan idle power-off. GitHub can delay
   # scheduled runs under load, so a per-10-minute schedule was never a tight guarantee anyway.
-  - cron: '17 * * * *'
+  # :23 rather than :17 since 28 December 2026: the hourly fire stopped being delivered
+  # (the last one was 27 December 23:55 UTC, with four due fires missing), and editing the
+  # schedule is what re-registers it with GitHub's scheduler.
+  - cron: '23 * * * *'
   workflow_dispatch:
 
 permissions: {}
